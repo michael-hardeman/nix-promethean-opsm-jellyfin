@@ -56,14 +56,15 @@
 
   users.users.jellyfin.extraGroups = [ "render" "video" ];
 
-  systemd.tmpfiles.rules = [
-    "d /srv/media        2775 jellyfin jellyfin -"
-    "d /srv/media/movies 2775 jellyfin jellyfin -"
-    "d /srv/media/shows  2775 jellyfin jellyfin -"
-    "a+ /srv/media        - - - - default:group:jellyfin:rwx,group:jellyfin:rwx"
-    "a+ /srv/media/movies - - - - default:group:jellyfin:rwx,group:jellyfin:rwx"
-    "a+ /srv/media/shows  - - - - default:group:jellyfin:rwx,group:jellyfin:rwx"
-  ]; 
+  fileSystems."/srv/media" = {
+    device = "192.168.88.3:/srv/nas/media";
+    fsType = "nfs";
+    options = [
+      "nfsvers=4.2" "ro" "noatime"
+      "x-systemd.automount" "noauto" "_netdev" "nofail"
+      "x-systemd.mount-timeout=30s"
+    ];
+  };
 
   nixpkgs.config.allowUnfree = true;
   
@@ -93,6 +94,28 @@
   };
 
   systemd.services.jellyfin.environment.LIBVA_DRIVER_NAME = "iHD";
+
+  # LAN + WireGuard is trusted: the router exposes only the WireGuard
+  # tunnel, so no inbound internet traffic reaches this segment. Tunnel
+  # peers are routed by the MikroTik and arrive on enp1s0, so they are
+  # covered by this too.
+  # networking.firewall.trustedInterfaces = [ "enp1s0" ];
+
+  # Serve the Jellyfin web UI on :80 without a reverse proxy. The redirect
+  # happens in nat PREROUTING, so the packet reaches filter INPUT already
+  # rewritten to 8096 -- nothing needs to listen on 80, and the jellyfin unit
+  # keeps its hardening (CapabilityBoundingSet="", PrivateUsers=yes), which
+  # binding a low port directly would have required unwinding.
+  #
+  # Note: this covers traffic arriving on an interface only. http://localhost:80
+  # from this machine goes through OUTPUT, not PREROUTING, and will not work.
+  # `ss -tlnp` will show nothing on :80 even though the port answers.
+  networking.firewall.extraCommands = ''
+    iptables -t nat -A PREROUTING -p tcp --dport 80 -j REDIRECT --to-ports 8096
+  '';
+  networking.firewall.extraStopCommands = ''
+    iptables -t nat -D PREROUTING -p tcp --dport 80 -j REDIRECT --to-ports 8096 || true
+  '';
 
   services.jellyfin = {
     enable = true;
